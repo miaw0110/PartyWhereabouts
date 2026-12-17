@@ -17,7 +17,7 @@
 Dalamud の設定 → 実験的機能 → カスタムプラグインリポジトリに、次の URL を追加してください。
 
 ```
-https://raw.githubusercontent.com/miaw0110/PartyWhereabouts/main/pluginmaster.json
+https://raw.githubusercontent.com/miaw0110/DalamudPlugins/main/pluginmaster.json
 ```
 
 その後、プラグインインストーラーで「Party Whereabouts」を検索してインストールできます。
