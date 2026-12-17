@@ -28,6 +28,8 @@ https://raw.githubusercontent.com/miaw0110/DalamudPlugins/main/pluginmaster.json
 - 名前省略表示で省略形が同じ場合や、同名の別エリアメンバーが複数いる場合、オーバーレイが入れ替わることがあります
 - 同じエリアにエーテライトが複数あるフィールドでは、一覧の先頭へテレポします
 - 表示言語は設定画面で日本語／Englishを切り替えられます（初回はクライアント言語に合わせます）
+- 非公式のサードパーティプラグインです。Square Enix とは関係ありません
+- 大型パッチ直後は Dalamud 本体の対応待ちで使えない期間があります
 
 ## 不具合報告
 
@@ -35,4 +37,4 @@ https://raw.githubusercontent.com/miaw0110/DalamudPlugins/main/pluginmaster.json
 
 ## ライセンス
 
-AGPL-3.0-or-later
+AGPL-3.0-or-later。詳細は [LICENSE](LICENSE) を参照してください。
