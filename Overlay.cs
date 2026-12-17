@@ -56,7 +56,7 @@ public static class Overlay
             // clicking the member row still targets them. Reserve
             // the button's space even when hidden, so the area
             // name does not move.
-            var label = ms.IsSelf ? "更新" : "テレポ";
+            var label = ms.IsSelf ? L.T("更新", "Refresh") : L.T("テレポ", "Teleport");
             float buttonW = (ImGui.CalcTextSize(label).X + 10f * s) / s;
             float telepoX = ms.RowSize.X / s * cfg.TelepoRightFrac - buttonW;
             float areaX = telepoX + buttonW + 6f;
@@ -76,7 +76,7 @@ public static class Overlay
             string areaLabel = cfg.ShowWorld && ms.WorldName.Length > 0
                 ? $"{ms.AreaName} @ {ms.WorldName}" : ms.AreaName;
             if (ms.SameTerritoryRemote)
-                areaLabel += "（別ワード等）";
+                areaLabel += L.T("（別ワード等）", " (other ward/instance)");
             float winW = (showTelepo ? buttonW * s + 10f * s : 0f)
                 + (showArea
                     ? (showTelepo ? 6f * s : 0f)
@@ -194,7 +194,8 @@ public static class Actions
         if (aetheryteId == 0)
         {
             Plugin.Chat.Print(
-                $"[PartyWhereabouts] {ms.AreaName} に解放済みエーテライトがありません");
+                L.T($"[PartyWhereabouts] {ms.AreaName} に解放済みエーテライトがありません",
+                    $"[PartyWhereabouts] No unlocked aetheryte for {ms.AreaName}"));
             return;
         }
         var telepo = FFXIVClientStructs.FFXIV.Client.Game.UI.Telepo.Instance();
@@ -210,18 +211,23 @@ public static class Actions
                         .PlaceName.ValueNullable?.Name.ToString() ?? "";
                     break;
                 }
-            if (dest.StartsWith("ハウス") || dest.StartsWith("アパルトメント"))
+            if (dest.StartsWith("ハウス") || dest.StartsWith("アパルトメント")
+                || dest.Contains("Estate") || dest.Contains("Apartment"))
             {
-                string district = ms.AreaName.Split('：')[0];
+                string district = ms.AreaName.Split('：', ':')[0].Trim();
                 if (district.Length > 0 && district != ms.AreaName)
-                    dest = $"{district}の{dest}";
+                    dest = L.T($"{district}の{dest}", $"{dest} ({district})");
             }
             Plugin.Chat.Print(dest.Length > 0
-                ? $"[PartyWhereabouts] {dest} へテレポします"
-                : "[PartyWhereabouts] テレポします");
+                ? L.T($"[PartyWhereabouts] {dest} へテレポします",
+                      $"[PartyWhereabouts] Teleporting to {dest}")
+                : L.T("[PartyWhereabouts] テレポします",
+                      "[PartyWhereabouts] Teleporting"));
         }
         if (!ok)
-            Plugin.Chat.Print("[PartyWhereabouts] テレポを開始できませんでした");
+            Plugin.Chat.Print(L.T(
+                "[PartyWhereabouts] テレポを開始できませんでした",
+                "[PartyWhereabouts] Could not start teleport"));
     }
 
     // Housing district or interior: FC estate for an FC mate,
@@ -255,7 +261,8 @@ public static class Actions
         if (a.IsSharedHouse) return "shared";
         string place = a.AetheryteData.ValueNullable?
             .PlaceName.ValueNullable?.Name.ToString() ?? "";
-        if (place.Contains("フリーカンパニー")) return "fc";
+        if (place.Contains("フリーカンパニー")
+            || place.Contains("Free Company")) return "fc";
         if (place.Contains("個人")) return "personal";
         return "other";
     }
@@ -268,6 +275,11 @@ public static class Actions
             : ms.AreaName.StartsWith("ゴブレットビュート") ? 341u
             : ms.AreaName.StartsWith("シロガネ") ? 641u
             : ms.AreaName.StartsWith("エンピレアム") ? 979u
+            : ms.AreaName.StartsWith("Mist") ? 339u
+            : ms.AreaName.StartsWith("Lavender Beds") ? 340u
+            : ms.AreaName.StartsWith("The Goblet") ? 341u
+            : ms.AreaName.StartsWith("Shirogane") ? 641u
+            : ms.AreaName.StartsWith("Empyreum") ? 979u
             : 0u;
 
     // Parent city of a housing district. Indoor territories
@@ -287,6 +299,11 @@ public static class Actions
             _ when ms.AreaName.StartsWith("ゴブレットビュート") => 9,
             _ when ms.AreaName.StartsWith("シロガネ") => 111,
             _ when ms.AreaName.StartsWith("エンピレアム") => 70,
+            _ when ms.AreaName.StartsWith("Mist") => 8,
+            _ when ms.AreaName.StartsWith("Lavender Beds") => 2,
+            _ when ms.AreaName.StartsWith("The Goblet") => 9,
+            _ when ms.AreaName.StartsWith("Shirogane") => 111,
+            _ when ms.AreaName.StartsWith("Empyreum") => 70,
             _ => 0,
         };
         if (cityId != 0)

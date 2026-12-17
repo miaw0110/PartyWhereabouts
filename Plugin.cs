@@ -88,6 +88,9 @@ public sealed class Plugin : IDalamudPlugin
     {
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Config.EnsureTelepoFallbacks();
+        Config.Language ??= ClientState.ClientLanguage
+            == Dalamud.Game.ClientLanguage.Japanese ? "ja" : "en";
+        L.En = Config.Language == "en";
         Config.JobCache ??= new();
         Config.IconX = Clamp(Config.IconX, -20f, 80f, 2f);
         Config.IconY = Clamp(Config.IconY, -20f, 48f, 6f);
@@ -179,7 +182,8 @@ public sealed class Plugin : IDalamudPlugin
     {
         if (Environment.TickCount64 - _lastPartyInfoRequestAt < 1000)
         {
-            Chat.Print("[PartyWhereabouts] 少し待ってから押してください");
+            Chat.Print(L.T("[PartyWhereabouts] 少し待ってから押してください",
+                "[PartyWhereabouts] Please wait a moment"));
             return;
         }
         _lastPartyInfoRequestAt = 0;
@@ -583,6 +587,13 @@ public sealed class Plugin : IDalamudPlugin
     }
 }
 
+// UI strings, Japanese / English.
+public static class L
+{
+    public static bool En;
+    public static string T(string ja, string en) => En ? en : ja;
+}
+
 public sealed class Configuration : IPluginConfiguration
 {
     public int Version { get; set; } = 1;
@@ -591,6 +602,9 @@ public sealed class Configuration : IPluginConfiguration
     public bool ShowWorld = false;
     public bool ShowTelepo = true;
     public bool OnlyRemote = true;   // off = preview on every row
+    // UI language: "ja" or "en". Null = follow the client
+    // language on first load.
+    public string? Language;
     // Layout offsets relative to the row's top-left, in pixels at
     // row height 48; scaled by actual row height / 48.
     public float IconX = 2f, IconY = 6f, IconSize = 36f;
