@@ -152,27 +152,24 @@ public static class Actions
     internal static unsafe void FlagAndTeleport(
         Plugin.MemberSnap ms, Configuration cfg)
     {
-        // Direct entry in the member's territory. Housing
-        // districts are special: FC estate first, then shared
-        // estate; personal estates and apartments are never
-        // used (user decision). Other territories take the
-        // first unlocked entry.
+        // Direct entry in the member's territory, first unlocked
+        // entry wins. Housing districts have no aetheryte of
+        // their own (only estate teleport entries), so they go
+        // through the fallback rules like housing interiors:
+        // FC estate for an FC mate, shared estate for a friend,
+        // otherwise the corresponding city. Personal estates
+        // and apartments are never used.
         uint aetheryteId = 0;
         byte subIndex = 0;
         bool housing = ms.TerritoryId is 339 or 340 or 341 or 641 or 979;
-        foreach (string want in housing
-                     ? new[] { "fc", "shared" } : new[] { "" })
-        {
+        if (!housing)
             foreach (var a in Plugin.Aetherytes)
             {
                 if (a.TerritoryId != ms.TerritoryId) continue;
-                if (housing && EstateKind(a) != want) continue;
                 aetheryteId = a.AetheryteId;
                 subIndex = a.SubIndex;
                 break;
             }
-            if (aetheryteId != 0) break;
-        }
         // No corresponding aetheryte: try the user's fallback
         // rules in their configured priority order, skipping
         // disabled ones. First hit wins.
@@ -227,13 +224,14 @@ public static class Actions
             Plugin.Chat.Print("[PartyWhereabouts] テレポを開始できませんでした");
     }
 
-    // Housing indoor: FC estate for an FC mate, shared estate
-    // for a friend (whether the friend shares that estate is
-    // not knowable; accepted approximation).
+    // Housing district or interior: FC estate for an FC mate,
+    // shared estate for a friend (whether the friend shares
+    // that estate is not knowable; accepted approximation).
     private static unsafe (uint, byte) EstateFallback(
         Plugin.MemberSnap ms, bool fc)
     {
-        if (ms.IntendedUse != 14) return (0, 0);
+        bool inDistrict = ms.TerritoryId is 339 or 340 or 341 or 641 or 979;
+        if (ms.IntendedUse != 14 && !inDistrict) return (0, 0);
         if (fc ? !IsFcMate(ms) : !IsFriend(ms)) return (0, 0);
         uint district = DistrictTerritoryOf(ms);
         if (district == 0) return (0, 0);
