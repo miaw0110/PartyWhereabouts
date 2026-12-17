@@ -1,11 +1,13 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>1.1.0.0</Version>
+    <Version>1.1.1.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Author>miaw0110</Author>
     <Name>Party Whereabouts</Name>
     <Punchline>Job icon and current area for party members in another area.</Punchline>
     <Description>Overlays the job icon and current area name on party-list rows whose member is in a different area. Clicking the area opens its map; the teleport button teleports to an unlocked aetheryte for that area.</Description>
     <Tags>party;map;teleport</Tags>
+    <RepoUrl>https://github.com/miaw0110/PartyWhereabouts</RepoUrl>
+    <IconUrl>https://raw.githubusercontent.com/miaw0110/PartyWhereabouts/main/images/icon.png</IconUrl>
   </PropertyGroup>
 </Project>
