@@ -22,6 +22,8 @@ public sealed class MainWindow : Window
         SizeCondition = ImGuiCond.FirstUseEver;
     }
 
+    public override void OnClose() => _plugin.PreviewMode = false;
+
     private static bool ShowHide(string label, ref bool value)
     {
         bool changed = false;
@@ -60,6 +62,10 @@ public sealed class MainWindow : Window
         changed |= ShowHide(L.T("エリア名にワールド名を併記", "Show world name with area"), ref cfg.ShowWorld);
         changed |= ShowHide(L.T("テレポボタン", "Teleport button"), ref cfg.ShowTelepo);
         changed |= ShowHide(L.T("別エリアのメンバーだけ", "Only members in another area"), ref cfg.OnlyRemote);
+        bool preview = _plugin.PreviewMode;
+        if (ImGui.Checkbox(L.T("プレビュー表示（全行にダミー表示）",
+                "Preview (dummy display on every row)"), ref preview))
+            _plugin.PreviewMode = preview;
         ImGui.TextWrapped(L.T(
             "注意: 名前省略表示で省略形が同じ場合や、同名の別エリアメンバーが複数いる場合、" +
             "オーバーレイが入れ替わることがあります。",

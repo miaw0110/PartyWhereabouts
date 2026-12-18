@@ -39,6 +39,8 @@ public sealed class Plugin : IDalamudPlugin
     internal Configuration Config { get; }
     internal List<MemberSnap> Members { get; private set; } = new();
     internal bool PartyAddonVisible { get; private set; }
+    internal uint PartyDepthLayer { get; private set; }
+    internal bool PreviewMode { get; set; }
     internal string RowsDiag { get; private set; } = "";
 
     private readonly WindowSystem _windows = new("PartyWhereabouts");
@@ -87,24 +89,33 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        int fallbackCount = Config.TelepoFallbacks?.Count ?? -1;
         Config.EnsureTelepoFallbacks();
+        bool configChanged = Config.TelepoFallbacks!.Count != fallbackCount;
         Config.Language ??= ClientState.ClientLanguage
             == Dalamud.Game.ClientLanguage.Japanese ? "ja" : "en";
         L.En = Config.Language == "en";
         Config.JobCache ??= new();
-        Config.IconX = Clamp(Config.IconX, -20f, 80f, 2f);
-        Config.IconY = Clamp(Config.IconY, -20f, 48f, 6f);
-        Config.IconSize = Clamp(Config.IconSize, 16f, 64f, 36f);
-        Config.AreaY = Clamp(Config.AreaY, -10f, 48f, 26f);
-        Config.TelepoRightFrac = Clamp(Config.TelepoRightFrac, 0.3f, 1.1f, 0.80f);
+        float iconX = Clamp(Config.IconX, -20f, 80f, 2f);
+        float iconY = Clamp(Config.IconY, -20f, 48f, 6f);
+        float iconSize = Clamp(Config.IconSize, 16f, 64f, 36f);
+        float areaY = Clamp(Config.AreaY, -10f, 48f, 26f);
+        float telepoFrac = Clamp(Config.TelepoRightFrac, 0.3f, 1.1f, 0.80f);
+        configChanged |= iconX != Config.IconX || iconY != Config.IconY
+            || iconSize != Config.IconSize || areaY != Config.AreaY
+            || telepoFrac != Config.TelepoRightFrac;
+        Config.IconX = iconX; Config.IconY = iconY;
+        Config.IconSize = iconSize; Config.AreaY = areaY;
+        Config.TelepoRightFrac = telepoFrac;
         var badJobs = new List<string>();
         foreach (var kv in Config.JobCache)
             if (kv.Value > 100) badJobs.Add(kv.Key);
         foreach (var k in badJobs) Config.JobCache.Remove(k);
+        configChanged |= badJobs.Count > 0;
         while (Config.JobCache.Count > 200)
             foreach (var k in Config.JobCache.Keys)
-            { Config.JobCache.Remove(k); break; }
-        Config.Save();  // persist dedupe/migration
+            { Config.JobCache.Remove(k); configChanged = true; break; }
+        if (configChanged) Config.Save();
         if (Config.Version < 2)
         {
             Config.TelepoRightFrac = 0.80f;
@@ -142,11 +153,11 @@ public sealed class Plugin : IDalamudPlugin
 
     // Ask the game for party/FC/friend list data so job fallback
     // and FC/friend checks work without opening those windows.
-    // Party-member info (job fallback) is re-requested when a
-    // remote member changes area; FC/friend lists (larger, only
-    // needed for the indoor estate check) only when the party
-    // composition changes. Each request is a server round trip,
-    // so keep them split and throttled.
+    // Requested once after login and once per party
+    // composition change; never periodically and never on area
+    // change. Job refresh between those is manual (update
+    // button). Each request is a server round trip, so keep
+    // them split and throttled.
     private unsafe void RequestInfoData()
     {
         if (!_partyInfoRequested)
@@ -155,29 +166,31 @@ public sealed class Plugin : IDalamudPlugin
             if (now - _lastPartyInfoRequestAt >= 5000)
             {
                 _lastPartyInfoRequestAt = now;
-                _partyInfoRequested = true;
                 var info = FFXIVClientStructs.FFXIV.Client.UI.Info
                     .InfoProxyPartyMember.Instance();
-                if (info != null) info->RequestData();
+                if (info != null)
+                { info->RequestData(); _partyInfoRequested = true; }
             }
         }
         if (!_listsRequested
             && Environment.TickCount64 - _lastListsRequestAt >= 5000)
         {
             _lastListsRequestAt = Environment.TickCount64;
-            _listsRequested = true;
             var fc = FFXIVClientStructs.FFXIV.Client.UI.Info
                 .InfoProxyFreeCompanyMember.Instance();
-            if (fc != null) fc->RequestData();
             var friend = FFXIVClientStructs.FFXIV.Client.UI.Info
                 .InfoProxyFriendList.Instance();
-            if (friend != null) friend->RequestData();
+            if (fc != null && friend != null)
+            {
+                fc->RequestData();
+                friend->RequestData();
+                _listsRequested = true;
+            }
         }
     }
 
     // Manual refresh from the update button on the player's
-    // own party-list row: party-member info (jobs) plus the
-    // FC/friend lists, throttled inside RequestInfoData.
+    // own party-list row: party-member info (jobs) only.
     internal void RequestInfoManual()
     {
         if (Environment.TickCount64 - _lastPartyInfoRequestAt < 1000)
@@ -205,6 +218,15 @@ public sealed class Plugin : IDalamudPlugin
             _partyInfoRequested = false;
             _listsRequested = false;
             _partyKey = "";
+            PreviewMode = false;
+        }
+        if (!ClientState.IsLoggedIn
+            || Condition[ConditionFlag.BetweenAreas])
+        {
+            // Clear stale rows, but do not reset the request
+            // flags: area changes must not trigger auto requests.
+            Members = new List<MemberSnap>();
+            PartyAddonVisible = false;
         }
         // Same guard as PartyBuffDisplay: never touch addon nodes
         // during login / area transitions (stale node pointers).
@@ -215,10 +237,17 @@ public sealed class Plugin : IDalamudPlugin
                 ? BuildMembers()
                 : new List<MemberSnap>();
         }
-        catch (Exception ex) { LogOnce("BuildMembers", ex); }
+        catch (Exception ex)
+        {
+            // Never keep stale rows clickable after a failure.
+            Members = new List<MemberSnap>();
+            PartyAddonVisible = false;
+            LogOnce("BuildMembers", ex);
+        }
         try { Overlay.Draw(this); }
         catch (Exception ex) { LogOnce("Overlay", ex); }
-        _windows.Draw();
+        try { _windows.Draw(); }
+        catch (Exception ex) { LogOnce("Windows", ex); }
     }
 
     private static string AreaNameOf(Lumina.Excel.Sheets.TerritoryType? t)
@@ -361,6 +390,15 @@ public sealed class Plugin : IDalamudPlugin
                 if (!keep.Contains(k)) stale.Add(k);
             foreach (var k in stale) _tracked.Remove(k);
         }
+        if (_absentSince.Count > 64)
+        {
+            var keep = new HashSet<ulong>();
+            foreach (var m in list) keep.Add(m.ContentId);
+            var stale = new List<ulong>();
+            foreach (var k in _absentSince.Keys)
+                if (!keep.Contains(k)) stale.Add(k);
+            foreach (var k in stale) _absentSince.Remove(k);
+        }
         RequestInfoData();
         FillJobFallbacks(list);
         AttachRows(list, _window.IsOpen);
@@ -425,6 +463,9 @@ public sealed class Plugin : IDalamudPlugin
                     ms.JobId = cached;
             }
         }
+        while (Config.JobCache.Count > 200)
+            foreach (var k in Config.JobCache.Keys)
+            { Config.JobCache.Remove(k); cacheChanged = true; break; }
         if (cacheChanged) Config.Save();
     }
 
@@ -471,7 +512,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private static bool Sane(float v) => float.IsFinite(v) && v > -10000f && v < 20000f;
 
-    private static unsafe bool SanePtr(void* p)
+    internal static unsafe bool SanePtr(void* p)
     {
         nint v = (nint)p;
         return v > 0x10000 && (v & 7) == 0;
@@ -487,6 +528,7 @@ public sealed class Plugin : IDalamudPlugin
         var addon = GameGui.GetAddonByName<AddonPartyList>("_PartyList");
         if (addon == null) return;
         PartyAddonVisible = addon->IsVisible;
+        PartyDepthLayer = addon->DepthLayer;
         if (!PartyAddonVisible) return;
         float scale = addon->Scale;
         if (!Sane(scale) || scale <= 0f || scale > 10f) scale = 1f;
@@ -574,7 +616,9 @@ public sealed class Plugin : IDalamudPlugin
             if (nameHits != 1) match = null;
             if (match == null && row.EntityId != 0)
                 foreach (var ms in members)
-                    if (!ms.HasRow && ms.EntityId == row.EntityId)
+                    if (!ms.HasRow && ms.EntityId == row.EntityId
+                        && (row.Name.Length == 0
+                            || RowNameMatches(ms, row.Name)))
                     { match = ms; break; }
             if (match != null) Assign(match, row);
             else unassigned.Add(row);

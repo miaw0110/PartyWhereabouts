@@ -2,6 +2,8 @@ using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
+using System.Collections.Generic;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using Lumina.Excel.Sheets;
 
 namespace PartyWhereabouts;
@@ -12,10 +14,18 @@ namespace PartyWhereabouts;
 // clicks over the party list.
 public static class Overlay
 {
+    private static readonly List<(Vector2, Vector2)> EmptyRects = new();
+    private static List<(Vector2, Vector2)> _occluderCache = new();
+    private static long _occluderCacheAt;
+
     public static void Draw(Plugin plugin)
     {
         var cfg = plugin.Config;
-        if (!plugin.PartyAddonVisible || Plugin.GameGui.GameUiHidden) return;
+        if (Plugin.GameGui.GameUiHidden) return;
+        if (!Plugin.ClientState.IsLoggedIn
+            || Plugin.Condition[Dalamud.Game.ClientState.Conditions
+                .ConditionFlag.BetweenAreas]) return;
+        if (!plugin.PreviewMode && !plugin.PartyAddonVisible) return;
         if (Plugin.Condition[Dalamud.Game.ClientState.Conditions
                 .ConditionFlag.WatchingCutscene]
             || Plugin.Condition[Dalamud.Game.ClientState.Conditions
@@ -27,22 +37,60 @@ public static class Overlay
             || Plugin.Condition[Dalamud.Game.ClientState.Conditions
                 .ConditionFlag.BoundByDuty95]) return;
 
-        foreach (var ms in plugin.Members)
+        bool anyDrawable = plugin.Members.Exists(m => m.HasRow
+            && (m.IsSelf || m.IsRemote));
+        var occluders = plugin.PreviewMode || !anyDrawable
+            ? EmptyRects : Occluders(plugin.PartyDepthLayer);
+        var rows = plugin.Members;
+        if (plugin.PreviewMode && !rows.Exists(m => m.HasRow))
+        {
+            // Solo: no party list rows, so preview on dummy rows.
+            rows = new List<Plugin.MemberSnap>();
+            uint[] jobs = { 19, 24, 20, 25 };
+            for (int i = 0; i < jobs.Length; i++)
+                rows.Add(new Plugin.MemberSnap
+                {
+                    Name = $"Preview {i + 1}",
+                    JobId = jobs[i],
+                    IsRemote = true,
+                    HasRow = true,
+                    RowIndex = i,
+                    RowPos = new Vector2(80, 160 + i * 52),
+                    RowSize = new Vector2(320, 48),
+                });
+        }
+        foreach (var ms in rows)
         {
             if (!ms.HasRow) continue;
             const ulong offlineBits = 32UL | 1024UL;  // Disconnected|OfflineExd
-            if (!ms.IsSelf && (ms.InfoState & offlineBits) != 0) continue;
-            if (cfg.OnlyRemote && !ms.IsSelf && !ms.IsRemote) continue;
+            if (!plugin.PreviewMode && !ms.IsSelf && (ms.InfoState & offlineBits) != 0) continue;
+            if (!plugin.PreviewMode && cfg.OnlyRemote && !ms.IsSelf && !ms.IsRemote) continue;
             float s = ms.RowSize.Y / 48f;
             if (s <= 0f) continue;
+            // A game window above the party list (inventory etc.)
+            // must cover the overlay: ImGui always draws on top
+            // of the game UI, so hide rows it overlaps instead.
+            // Test the whole overlay footprint (icon + buttons,
+            // which can extend past the row), not just the row.
+            if (!plugin.PreviewMode && occluders.Count > 0)
+            {
+                float left = ms.RowPos.X + Math.Min(0f, cfg.IconX * s);
+                float right = ms.RowPos.X
+                    + ms.RowSize.X * Math.Max(1f, cfg.TelepoRightFrac)
+                    + ImGui.CalcTextSize(ms.AreaName).X + 40f * s;
+                var pos = new Vector2(left, ms.RowPos.Y);
+                var size = new Vector2(right - left, ms.RowSize.Y);
+                if (occluders.Exists(r => Overlaps(r, pos, size)))
+                    continue;
+            }
 
             // Job icon on the background draw list: no window, so
             // it never captures clicks meant for the party list.
-            if (cfg.ShowJobIcon && ms.JobId != 0
-                && (!ms.IsSelf || !cfg.OnlyRemote))
+            if (cfg.ShowJobIcon && (ms.JobId != 0 || plugin.PreviewMode)
+                && (plugin.PreviewMode || !ms.IsSelf || !cfg.OnlyRemote))
             {
                 var tex = Plugin.Textures
-                    .GetFromGameIcon(new GameIconLookup(62100 + ms.JobId))
+                    .GetFromGameIcon(new GameIconLookup(62100 + (ms.JobId != 0 ? ms.JobId : 19)))
                     .GetWrapOrEmpty();
                 var p = ms.RowPos + new Vector2(cfg.IconX, cfg.IconY) * s;
                 float size = cfg.IconSize * s;
@@ -56,7 +104,7 @@ public static class Overlay
             // clicking the member row still targets them. Reserve
             // the button's space even when hidden, so the area
             // name does not move.
-            var label = ms.IsSelf ? L.T("更新", "Refresh") : L.T("テレポ", "Teleport");
+            var label = ms.IsSelf && !plugin.PreviewMode ? L.T("更新", "Refresh") : L.T("テレポ", "Teleport");
             float buttonW = (ImGui.CalcTextSize(label).X + 10f * s) / s;
             float telepoX = ms.RowSize.X / s * cfg.TelepoRightFrac - buttonW;
             float areaX = telepoX + buttonW + 6f;
@@ -65,16 +113,20 @@ public static class Overlay
                 or 47 or 48 or 54 or 56 or 60 or 61 or 63)
                 || Plugin.Condition[Dalamud.Game.ClientState.Conditions
                     .ConditionFlag.BoundByDuty];
-            bool showTelepo = (ms.IsSelf && cfg.ShowJobIcon
+            bool showTelepo = plugin.PreviewMode && cfg.ShowTelepo
+                || (!plugin.PreviewMode && ms.IsSelf
                     && (!cfg.OnlyRemote
                         || plugin.Members.Exists(m => m.IsRemote)))
                 || (cfg.ShowTelepo && ms.IsRemote && !inDutyContent);
-            bool showArea = !ms.IsSelf && cfg.ShowArea
-                && ms.AreaName.Length > 0;
+            bool showArea = cfg.ShowArea
+                && (plugin.PreviewMode
+                    || (!ms.IsSelf && ms.AreaName.Length > 0));
             if (!showTelepo && !showArea) continue;
             float winX = showTelepo ? telepoX : areaX;
+            string areaName = ms.AreaName.Length > 0
+                ? ms.AreaName : L.T("プレビューエリア", "Preview Area");
             string areaLabel = cfg.ShowWorld && ms.WorldName.Length > 0
-                ? $"{ms.AreaName} @ {ms.WorldName}" : ms.AreaName;
+                ? $"{areaName} @ {ms.WorldName}" : areaName;
             if (ms.SameTerritoryRemote)
                 areaLabel += L.T("（別ワード等）", " (other ward/instance)");
             float winW = (showTelepo ? buttonW * s + 10f * s : 0f)
@@ -82,13 +134,16 @@ public static class Overlay
                     ? (showTelepo ? 6f * s : 0f)
                         + ImGui.CalcTextSize(areaLabel).X + 20f * s
                     : 0f);
-            ImGui.SetNextWindowPos(ms.RowPos + new Vector2(winX * s, 0f));
-            ImGui.SetNextWindowSize(new Vector2(winW, ms.RowSize.Y));
-            const ImGuiWindowFlags flags =
+            float bandY = Math.Clamp(cfg.AreaY, 0f, 40f) * s;
+            ImGui.SetNextWindowPos(ms.RowPos + new Vector2(winX * s, bandY));
+            ImGui.SetNextWindowSize(new Vector2(winW,
+                Math.Max(1f, ms.RowSize.Y - bandY)));
+            var flags =
                 ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground
                 | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings
                 | ImGuiWindowFlags.NoFocusOnAppearing
                 | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoScrollbar;
+            if (plugin.PreviewMode) flags |= ImGuiWindowFlags.NoInputs;
             // Remote members all have EntityId 0, so key the
             // window by content id / name instead.
             string winId = ms.ContentId != 0
@@ -98,31 +153,106 @@ public static class Overlay
                 ImGui.End();
                 continue;
             }
-            if (showTelepo)
+            // Defer click actions until after End so an
+            // exception in teleport/map handling cannot leave
+            // the ImGui window/style stack unbalanced.
+            int clicked = 0;
+            try
             {
-                ImGui.SetCursorPos(new Vector2(0f, cfg.AreaY * s));
-                if (ImGui.Button(label))
+                if (showTelepo)
                 {
-                    if (ms.IsSelf) plugin.RequestInfoManual();
-                    else Actions.FlagAndTeleport(ms, cfg);
+                    ImGui.SetCursorPos(Vector2.Zero);
+                    if (ImGui.Button(label) && !plugin.PreviewMode)
+                        clicked = 1;
+                }
+                if (showArea)
+                {
+                    ImGui.SetCursorPos(
+                        new Vector2((areaX - winX) * s, 0f));
+                    ImGui.PushStyleColor(ImGuiCol.Button,
+                        new Vector4(0f, 0f, 0f, 0.45f));
+                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered,
+                        new Vector4(0f, 0f, 0f, 0.65f));
+                    ImGui.PushStyleColor(ImGuiCol.ButtonActive,
+                        new Vector4(0f, 0f, 0f, 0.8f));
+                    try
+                    {
+                        if (ImGui.Button(areaLabel) && !plugin.PreviewMode)
+                            clicked = 2;
+                    }
+                    finally { ImGui.PopStyleColor(3); }
                 }
             }
-            if (showArea)
+            finally { ImGui.End(); }
+            if (clicked == 1)
             {
-                ImGui.SetCursorPos(
-                    new Vector2((areaX - winX) * s, cfg.AreaY * s));
-                ImGui.PushStyleColor(ImGuiCol.Button,
-                    new Vector4(0f, 0f, 0f, 0.45f));
-                ImGui.PushStyleColor(ImGuiCol.ButtonHovered,
-                    new Vector4(0f, 0f, 0f, 0.65f));
-                ImGui.PushStyleColor(ImGuiCol.ButtonActive,
-                    new Vector4(0f, 0f, 0f, 0.8f));
-                if (ImGui.Button(areaLabel))
-                    Actions.OpenMapFlag(ms);
-                ImGui.PopStyleColor(3);
+                if (ms.IsSelf) plugin.RequestInfoManual();
+                else Actions.FlagAndTeleport(ms, cfg);
             }
-            ImGui.End();
+            else if (clicked == 2)
+                Actions.OpenMapFlag(ms);
         }
+    }
+
+    private static bool Overlaps(
+        (Vector2 Pos, Vector2 Size) r, Vector2 pos, Vector2 size)
+        => pos.X < r.Pos.X + r.Size.X && pos.X + size.X > r.Pos.X
+        && pos.Y < r.Pos.Y + r.Size.Y && pos.Y + size.Y > r.Pos.Y;
+
+    // Visible game windows in a deeper layer than the party
+    // list, as screen rectangles.
+    private static unsafe List<(Vector2, Vector2)> Occluders(uint partyDepth)
+    {
+        // Scanning every loaded addon each frame is wasteful;
+        // 100ms is plenty for window open/close.
+        long now = Environment.TickCount64;
+        if (now - _occluderCacheAt < 100) return _occluderCache;
+        _occluderCacheAt = now;
+        var rects = new List<(Vector2, Vector2)>();
+        try
+        {
+            var manager = RaptureAtkUnitManager.Instance();
+            if (manager == null) return rects;
+            var entries = manager->AllLoadedUnitsList.Entries;
+            if (entries.Length > 1024) return _occluderCache;
+            foreach (var entry in entries)
+            {
+                var unit = entry.Value;
+                if (!Plugin.SanePtr(unit) || !unit->IsVisible) continue;
+                var root = unit->RootNode;
+                if (unit->DepthLayer < partyDepth) continue;
+                // HUD elements (names starting with '_') sit in
+                // deep layers too and would hide the overlay
+                // permanently; only real windows occlude.
+                string name = unit->NameString;
+                if (name.StartsWith('_')) continue;
+                // Always-present non-windows: the cursor addon
+                // sits at (0,0) and would permanently hide a
+                // party list placed in the top-left corner.
+                // Full-screen transparent overlays from other
+                // plugins cover everything on paper but draw
+                // nothing there; exclude them by name so a real
+                // full-screen window still occludes.
+                if (name is "CursorAddon"
+                    || name.StartsWith("KTK_Overlay")) continue;
+                if (!Plugin.SanePtr(root)) continue;
+                float scale = unit->Scale;
+                if (!float.IsFinite(scale) || scale <= 0f || scale > 10f)
+                    continue;
+                float w = root->Width * scale;
+                float h = root->Height * scale;
+                if (w <= 0f || h <= 0f) continue;
+                rects.Add((new Vector2(unit->X, unit->Y),
+                    new Vector2(w, h)));
+            }
+        }
+        catch
+        {
+            // Occlusion is cosmetic; never break the overlay.
+            return _occluderCache;
+        }
+        _occluderCache = rects;
+        return rects;
     }
 }
 
@@ -328,7 +458,8 @@ public static class Actions
             string place = a.AetheryteData.ValueNullable?
                 .PlaceName.ValueNullable?.Name.ToString() ?? "";
             if (place.StartsWith(zone)
-                && EstateKind(a) is not ("personal" or "apartment"))
+                && EstateKind(a) is not ("personal" or "apartment"
+                    or "fc" or "shared"))
                 return (a.AetheryteId, a.SubIndex);
         }
         return (0, 0);
